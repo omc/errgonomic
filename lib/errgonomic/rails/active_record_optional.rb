@@ -582,6 +582,57 @@ module Errgonomic
       hash.transform_values { |value| unwrap_option(value) }
     end
 
+    # Unwrap every Option in a payload of nested Hashes and Arrays, at any
+    # depth, where the payload leaves for a wire format that spells absence
+    # as null. A builder can then keep Options all the way down and collapse
+    # them once, at the edge, rather than unwrapping field by field. A Some
+    # becomes its value, and the walk carries on into that value; a None
+    # becomes nil. An Array keeps its length, since a position is part of
+    # what it says, so a None element is nil rather than dropped. Hash keys
+    # and every other object are left as they are, a Result among them: it
+    # is not an absence, and still refuses to serialize. The answer is a new
+    # structure even when nothing was wrapped: this runs once per payload,
+    # not on every write. A bare variant name is refused as unwrap_option
+    # refuses it.
+    #
+    # @example a flat hash
+    #   Errgonomic::Rails.deep_unwrap_option_values(title: Some('x'), body: None()) # => { title: 'x', body: nil }
+    #
+    # @example a nested hash
+    #   Errgonomic::Rails.deep_unwrap_option_values(book: { isbn: Some('978-0'), award: None() }) # => { book: { isbn: '978-0', award: nil } }
+    #
+    # @example an array of hashes
+    #   Errgonomic::Rails.deep_unwrap_option_values([{ id: Some(1) }, { id: None() }]) # => [{ id: 1 }, { id: nil }]
+    #
+    # @example a Some wrapping a hash that holds a None
+    #   Errgonomic::Rails.deep_unwrap_option_values(author: Some({ name: 'Ada', bio: None() })) # => { author: { name: 'Ada', bio: nil } }
+    #
+    # @example an array keeps its length
+    #   Errgonomic::Rails.deep_unwrap_option_values([Some(1), None(), Some(3)]) # => [1, nil, 3]
+    #
+    # @example a structure holding no Option comes back equal
+    #   plain = { tags: ['a', 'b'], meta: { rank: 1, note: nil } }
+    #   Errgonomic::Rails.deep_unwrap_option_values(plain) # => { tags: ['a', 'b'], meta: { rank: 1, note: nil } }
+    #
+    # @example what refused to serialize now does
+    #   payload = { isbn: Some('978-0'), awards: [None()] }
+    #   Errgonomic::Rails.deep_unwrap_option_values(payload).to_json # => '{"isbn":"978-0","awards":[null]}'
+    #
+    # @example a bare variant name is refused at any depth
+    #   Errgonomic::Rails.deep_unwrap_option_values(book: { award: None }) # => raise Errgonomic::SerializeError, "bare None names a variant for a pattern, not a value; build one with parentheses"
+    def self.deep_unwrap_option_values(payload)
+      case payload
+      when Errgonomic::Option::Any, Errgonomic::VariantName
+        deep_unwrap_option_values(unwrap_option(payload))
+      when Hash
+        payload.transform_values { |value| deep_unwrap_option_values(value) }
+      when Array
+        payload.map { |value| deep_unwrap_option_values(value) }
+      else
+        payload
+      end
+    end
+
     # Unwrap each value of each row, where the boundary takes a list of rows.
     # A list holding no Option is handed back rather than copied.
     #
