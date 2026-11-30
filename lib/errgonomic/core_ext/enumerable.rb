@@ -3,9 +3,11 @@
 require_relative '../option'
 require_relative '../result'
 
-# The all-or-nothing collection, which Rust spells as a collect into
-# Option<Vec<T>> or Result<Vec<T>, E>. On Enumerable rather than Array so it
-# composes with map, and so anything that yields wrappers can be sequenced.
+# Collections of Options and Results: the all-or-nothing collection, which
+# Rust spells as a collect into Option<Vec<T>> or Result<Vec<T>, E>, and the
+# drop-the-absent collection, which Rust spells as iter.flatten(). On
+# Enumerable rather than Array so they compose with map, and so anything that
+# yields wrappers can be collected.
 module Enumerable
   # Collect an Enumerable of Options into an Option of an Array, stopping at
   # the first None. A member that is not an Option raises unconditionally:
@@ -49,6 +51,52 @@ module Enumerable
       member.tap_some { |value| values << value }
     end
     Some(values)
+  end
+
+  # Drop the None members of an Enumerable of Options and unwrap the Somes,
+  # which Rust spells as iter.flatten(). The answer is always an Array, so a
+  # lazy enumerable is read to its end. Only the members' own layer comes
+  # off: an Option nested inside a Some is a value like any other. A member
+  # that is not an Option raises unconditionally, on the same terms as
+  # sequence_options.
+  #
+  # @return [Array]
+  #
+  # @example
+  #   [Some(1), None(), Some(3)].flatten_options # => [1, 3]
+  #
+  # @example
+  #   [].flatten_options # => []
+  #
+  # @example
+  #   [None(), None()].flatten_options # => []
+  #
+  # @example one level only
+  #   [Some(Some(1))].flatten_options # => [Some(1)]
+  #
+  # @example
+  #   [Some(1), 2].flatten_options # => raise Errgonomic::TypeMismatchError, "cannot flatten_options Integer; it is not an Option"
+  #
+  # @example a Hash yields pairs, which are Arrays
+  #   { a: Some(1) }.flatten_options # => raise Errgonomic::TypeMismatchError, "cannot flatten_options Array; it is not an Option"
+  #
+  # @example flatten a Hash by its values
+  #   { a: Some(1), b: None() }.values.flatten_options # => [1]
+  #
+  # @example a lazy enumerable is read to the end and answers an Array
+  #   seen = []
+  #   lazy = [Some(1), None(), Some(3)].lazy.map { |o| seen << o; o }
+  #   lazy.flatten_options # => [1, 3]
+  #   seen.size # => 3
+  def flatten_options
+    each_with_object([]) do |member, values|
+      unless member.is_a?(Errgonomic::Option::Any)
+        raise Errgonomic::TypeMismatchError,
+              "cannot flatten_options #{member.class}; it is not an Option"
+      end
+
+      member.tap_some { |value| values << value }
+    end
   end
 
   # Collect an Enumerable of Results into a Result of an Array, stopping at
