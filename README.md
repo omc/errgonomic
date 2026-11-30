@@ -227,15 +227,24 @@ h.dig(:person, :nickname)     # => None()      (absent)
 
 A member that is not an Option, or not a Result, raises `Errgonomic::TypeMismatchError` in the same pedantic style as `Option#flatten`. It raises regardless of `with_ambiguous_downstream_errors`, which relaxes what a block returned rather than what a caller passed in. A Hash enumerates as pairs, which are Arrays, so `hash.values.sequence_options` is the spelling for a hash of Options.
 
-Three operations over a collection of Options are easy to confuse with one another, so it is worth naming all three:
+Four operations over a collection of Options are easy to confuse with one another, so it is worth naming all four:
 
 | Rust | meaning | errgonomic |
 | --- | --- | --- |
-| `iter.flatten()` | drop the absent members | `reject(&:none?)`, `select(&:some?)`, or `flat_map(&:to_a)` to unwrap while dropping |
+| `iter.flatten()` | drop the absent members, unwrap the rest | `flatten_options` |
+| `iter.filter_map(f)` | map through an Option-returning block, then the same | `filter_map_options` |
 | `Option::flatten` | unnest an `Option<Option<T>>` | `Option#flatten` |
 | `collect::<Option<Vec<_>>>()` | all or nothing | `sequence_options`, `sequence_results` |
 
-`Array#compact` is not in that first row. It is implemented in C and tests for the `nil` object rather than asking `nil?`, so it keeps a `None` where the idiom reads as though it drops it, and something downstream then dereferences the wrapper. Use `reject(&:none?)` or `select(&:some?)` to keep the wrappers, `flat_map(&:to_a)` to unwrap in the same pass, and `sequence_options` when an absent member should take the whole collection with it. The first two ask every member the question, so a plain `nil` still in the list raises `NoMethodError`; `flat_map(&:to_a)` survives one, since `nil.to_a` is `[]`, but not a bare value.
+```ruby
+[Some(1), None(), Some(3)].flatten_options  # => [1, 3]
+books.filter_map_options(&:isbn)            # => the ISBNs that are there, unwrapped
+[1, 2, 3, 4].filter_map_options { |n| n.even? ? Some(n * 2) : None() }  # => [4, 8]
+```
+
+Both answer an Array, reading a lazy enumerable to its end, and both take off one layer only, so `[Some(Some(1))].flatten_options` is `[Some(1)]`. A member that is not an Option raises `Errgonomic::TypeMismatchError` from `flatten_options` unconditionally, as it does from `sequence_options`. `filter_map_options` checks what its block returned, so `with_ambiguous_downstream_errors` relaxes it as it relaxes `and_then`, and a result that is not an Option is then kept as it stands. Without a block it answers an Enumerator, as `filter_map` does, so `filter_map_options.with_index { |member, i| … }` chains.
+
+`Array#compact` is not in that first row. It is implemented in C and tests for the `nil` object rather than asking `nil?`, so it keeps a `None` where the idiom reads as though it drops it, and something downstream then dereferences the wrapper. Ruby's own `filter_map` is not in the second for the same kind of reason: it drops what is falsy, and a `None` is truthy, so it keeps every `None`. Use `flatten_options` to drop the absent members and unwrap the rest, `reject(&:none?)` or `select(&:some?)` to keep the wrappers, and `sequence_options` when an absent member should take the whole collection with it. `reject(&:none?)` and `select(&:some?)` ask every member the question, so a plain `nil` still in the list raises `NoMethodError`; `flat_map(&:to_a)`, the spelling `flatten_options` replaces, takes a `nil` as an empty list and splices a bare Array into the result, where `flatten_options` raises for both.
 
 ### Booleans
 
@@ -380,6 +389,14 @@ Every one of those seams is installed on ActiveModel or ActiveRecord itself, as 
 
 **Serialization.** A converted model serializes as the unconverted one does. `as_json`, `to_json` and `serializable_hash` fetch every attribute through `read_attribute_for_serialization`, which unwraps, so `Some(v)` writes `v` and `None()` writes `null`. Both idioms agree on the default: Rails writes an absent value as `null`, and so does serde unless a field asks otherwise. The refusal stands everywhere else, so a hand-built Option in an arbitrary payload (`{ isbn: book.isbn }.to_json`) still raises `Errgonomic::SerializeError`.
 
+A payload assembled by hand is collapsed in one call, where it leaves for a wire format that spells absence as null: `Errgonomic::Rails.deep_unwrap_option_values(payload)` walks nested Hashes and Arrays at any depth and answers a new structure in which every `Some` is its value and every `None` is `nil`. A builder can keep Options all the way down and unwrap once at the edge. An Array keeps its length, so a `None` element becomes `nil` rather than being dropped, Hash keys are untouched, and a bare `None` is refused as it is everywhere else. A Result is left as it is, and still refuses to serialize. `Errgonomic::Rails.unwrap_option_values(hash)` is the one-layer form the ActiveRecord seams use for a row or a set of conditions, and leaves a nested structure alone.
+
+```ruby
+payload = { book: { isbn: book.isbn, author: book.author.map(&:name) }, tags: [Some('sf'), None()] }
+payload.to_json                                              # => raises Errgonomic::SerializeError
+Errgonomic::Rails.deep_unwrap_option_values(payload).to_json # => {"book":{"isbn":"9780765377104","author":null},"tags":["sf",null]}
+```
+
 An association under `include:` follows the same rule: `Some(author)` serializes as the record's own hash, and a `None` leaves the key out, which is what `include:` already does with a `nil` association. A `has_many` is never an Option and is untouched. A wrapped reader named in `methods:` unwraps one layer as well, so `as_json(methods: :isbn)` writes the value; a method that hands back a plain value is unchanged.
 
 Omission is the opt-in, as it is in serde, and it is declared on the model rather than on `belongs_to` or `has_one`:
@@ -415,7 +432,7 @@ It is available on every model, converted or not, because it lifts both ends one
 
 This is the register of where the gem leaves the Rust idiom, and why. ActiveRecord assumes things about accessors that a strict Rust `Option` cannot satisfy, so the integration carries five deliberate compromises, each one forced by a specific piece of ActiveRecord machinery rather than chosen. Everywhere else, treat a departure from Rust's `Option` semantics as a bug; these five are intended:
 
-1. `None#nil?` answers `true`, so ActiveRecord internals and ordinary `.nil?` checks treat an absent value as absent. Equality does not follow suit: `None() == nil` raises `Errgonomic::TypeMismatchError`, pointing at `none?`, and `nil == None()` is `false`, answered by `NilClass`. Nor does `Array#compact`, the common collection idiom for dropping absent members: it tests for the `nil` object, so it keeps a `None` where `reject(&:none?)` drops it.
+1. `None#nil?` answers `true`, so ActiveRecord internals and ordinary `.nil?` checks treat an absent value as absent. Equality does not follow suit: `None() == nil` raises `Errgonomic::TypeMismatchError`, pointing at `none?`, and `nil == None()` is `false`, answered by `NilClass`. Nor does `Array#compact`, the common collection idiom for dropping absent members: it tests for the `nil` object, so it keeps a `None` where `flatten_options` drops it.
 2. `Some` delegates `persisted?` and `touch_later` to its record, so a `Some` can stand in for it where ActiveRecord reads an association back through its public reader, as a `belongs_to ..., touch: true` does after a save.
 3. An `Option` is unwrapped where a value enters ActiveRecord, above the column type in every case. Quoting and the predicate builder are patched so an `Option` passed into `where`/`quote` is unwrapped at the SQL boundary: `Some(v)` binds exactly as `v`, and `None()` as `nil`, so a hash condition asks for `IS NULL`. An array of Options unwraps too. An Option interpolated into raw SQL (`where("id = ?", opt)`) still raises, as it should. Assignment unwraps on the same principle. A singular association writer takes an Option of a record: `book.author = Some(author)` assigns it and `book.author = None()` clears the association, while a `Some` of the wrong class still raises `AssociationTypeMismatch`. An attribute writer takes an Option of a value, for every column type, and unwraps before the attribute is built, so `book.isbn = other.isbn` round-trips and nothing behind the reader ever holds a wrapper. A value that reaches the database without passing a writer unwraps where it enters ActiveRecord, above the column type in every case: in the ids and conditions `find` and `find_by` are given, on a class, a relation and an association alike; in the rows `update_all`, `insert_all` and `upsert` take; and in a default declared with `attribute :isbn, :string, default: Some('unassigned')`, unwrapped where it is written.
 4. `SomeValidator` asks whether a value is there at all, where `presence` asks whether it amounts to anything: `Some('')` passes `validates :x, some: true` and fails `presence: true`. It lifts what it is handed, so it asks the same question of any model, converted or not.
