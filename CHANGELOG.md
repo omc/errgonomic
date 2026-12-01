@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-01
+
+This release adds two collection methods that drop the absent members of a collection of Options, and one function that collapses every Option in a nested payload where it leaves for a wire format.
+
+### Upgrading from 0.11.0
+
+Nothing has to change: the release only adds methods. Where an application wrote `flat_map(&:to_a)` to drop the `None`s of a collection and unwrap the rest, `flatten_options` now says that by name, and `filter_map_options` replaces a `map` followed by it. Both raise `Errgonomic::TypeMismatchError` for a member that is not an Option, where `flat_map(&:to_a)` took a `nil` as an empty list and spliced a bare Array in, so convert only the sites whose members really are Options. Where an application unwrapped a hand-built payload field by field before serializing it, `Errgonomic::Rails.deep_unwrap_option_values` does it once for the whole structure.
+
 ### Changes
 
 - `Enumerable#flatten_options` drops the `None` members of a collection of Options and unwraps the `Some`s into an Array, which Rust spells `iter.flatten()`: `[Some(1), None(), Some(3)].flatten_options # => [1, 3]`. It reads a lazy enumerable to its end, takes off one layer only, and raises `Errgonomic::TypeMismatchError` for a member that is not an Option, unconditionally, as `sequence_options` does. `Array#compact` keeps a `None`, and `flat_map(&:to_a)` takes a `nil` as an empty list and splices a bare Array into the result
