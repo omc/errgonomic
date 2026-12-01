@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Changes
+
+- `Enumerable#flatten_options` drops the `None` members of a collection of Options and unwraps the `Some`s into an Array, which Rust spells `iter.flatten()`: `[Some(1), None(), Some(3)].flatten_options # => [1, 3]`. It reads a lazy enumerable to its end, takes off one layer only, and raises `Errgonomic::TypeMismatchError` for a member that is not an Option, unconditionally, as `sequence_options` does. `Array#compact` keeps a `None`, and `flat_map(&:to_a)` takes a `nil` as an empty list and splices a bare Array into the result
+- `Enumerable#filter_map_options` maps each member through a block that returns an Option, drops the `None`s and unwraps the `Some`s into an Array, which Rust spells `filter_map`: `books.filter_map_options(&:isbn)`. Ruby's own `filter_map` drops what is falsy, and a `None` is truthy, so it keeps every `None`. A block result that is not an Option raises `Errgonomic::TypeMismatchError`; `with_ambiguous_downstream_errors` relaxes that, as it does for `and_then`, and the result is then kept as it stands. Without a block it answers an Enumerator, so `with_index` chains
+- `Errgonomic::Rails.deep_unwrap_option_values(payload)` walks nested Hashes and Arrays at any depth and answers a new structure with every `Some` replaced by its value and every `None` by `nil`, for the boundary where a hand-built payload leaves for a wire format that spells absence as null. An Array keeps its length, Hash keys and Results are untouched, and a bare `None` raises `Errgonomic::SerializeError`. `unwrap_option_values` is unchanged and still reaches one layer
+- [Docs] The README's collection table names `flatten_options` and `filter_map_options` as the spellings for Rust's `iter.flatten()` and `filter_map`, warns that Ruby's `filter_map` keeps a `None`, and its Serialization section documents `deep_unwrap_option_values`
+
 ## [0.11.0] - 2026-09-16
 
 This release makes a converted model's query methods and a delegated predicate answer the verdict a boolean caller asked for, rather than something an `if` reads as true.

@@ -3,9 +3,11 @@
 require_relative '../option'
 require_relative '../result'
 
-# The all-or-nothing collection, which Rust spells as a collect into
-# Option<Vec<T>> or Result<Vec<T>, E>. On Enumerable rather than Array so it
-# composes with map, and so anything that yields wrappers can be sequenced.
+# Collections of Options and Results: the all-or-nothing collection, which
+# Rust spells as a collect into Option<Vec<T>> or Result<Vec<T>, E>, and the
+# drop-the-absent collection, which Rust spells as iter.flatten(). On
+# Enumerable rather than Array so they compose with map, and so anything that
+# yields wrappers can be collected.
 module Enumerable
   # Collect an Enumerable of Options into an Option of an Array, stopping at
   # the first None. A member that is not an Option raises unconditionally:
@@ -49,6 +51,104 @@ module Enumerable
       member.tap_some { |value| values << value }
     end
     Some(values)
+  end
+
+  # Drop the None members of an Enumerable of Options and unwrap the Somes,
+  # which Rust spells as iter.flatten(). The answer is always an Array, so a
+  # lazy enumerable is read to its end. Only the members' own layer comes
+  # off: an Option nested inside a Some is a value like any other. A member
+  # that is not an Option raises unconditionally, on the same terms as
+  # sequence_options.
+  #
+  # @return [Array]
+  #
+  # @example
+  #   [Some(1), None(), Some(3)].flatten_options # => [1, 3]
+  #
+  # @example
+  #   [].flatten_options # => []
+  #
+  # @example
+  #   [None(), None()].flatten_options # => []
+  #
+  # @example one level only
+  #   [Some(Some(1))].flatten_options # => [Some(1)]
+  #
+  # @example
+  #   [Some(1), 2].flatten_options # => raise Errgonomic::TypeMismatchError, "cannot flatten_options Integer; it is not an Option"
+  #
+  # @example a Hash yields pairs, which are Arrays
+  #   { a: Some(1) }.flatten_options # => raise Errgonomic::TypeMismatchError, "cannot flatten_options Array; it is not an Option"
+  #
+  # @example flatten a Hash by its values
+  #   { a: Some(1), b: None() }.values.flatten_options # => [1]
+  #
+  # @example a lazy enumerable is read to the end and answers an Array
+  #   seen = []
+  #   lazy = [Some(1), None(), Some(3)].lazy.map { |o| seen << o; o }
+  #   lazy.flatten_options # => [1, 3]
+  #   seen.size # => 3
+  def flatten_options
+    each_with_object([]) do |member, values|
+      unless member.is_a?(Errgonomic::Option::Any)
+        raise Errgonomic::TypeMismatchError,
+              "cannot flatten_options #{member.class}; it is not an Option"
+      end
+
+      member.tap_some { |value| values << value }
+    end
+  end
+
+  # Map each member through a block that answers an Option, dropping the
+  # Nones and unwrapping the Somes, which Rust spells as filter_map. The
+  # answer is always an Array. Ruby's own filter_map cannot stand in for it:
+  # it drops what is falsy, and a None is an object, so it is kept.
+  #
+  # What the block answers is checked the way and_then checks its block: a
+  # result that is not an Option raises, unless the caller has asked for
+  # with_ambiguous_downstream_errors, which relaxes what a block returned.
+  # Under it such a result is kept as it stands, as and_then hands it back.
+  #
+  # Without a block it answers an Enumerator, as Ruby's filter_map does, so
+  # with_index and its kin chain onto it.
+  #
+  # @return [Array, Enumerator]
+  #
+  # @example
+  #   [1, 2, 3, 4].filter_map_options { |n| n.even? ? Some(n * 2) : None() } # => [4, 8]
+  #
+  # @example a reader that answers an Option, by name
+  #   book = Struct.new(:isbn)
+  #   books = [book.new(Some('978-0')), book.new(None()), book.new(Some('978-1'))]
+  #   books.filter_map_options(&:isbn) # => ['978-0', '978-1']
+  #
+  # @example
+  #   [].filter_map_options { |n| Some(n) } # => []
+  #
+  # @example Ruby's filter_map keeps a None, because a None is truthy
+  #   [1, 2].filter_map { |n| n.even? ? Some(n * 2) : None() } # => [None(), Some(4)]
+  #   [1, 2].filter_map_options { |n| n.even? ? Some(n * 2) : None() } # => [4]
+  #
+  # @example
+  #   [1, 2].filter_map_options { |n| n * 2 } # => raise Errgonomic::TypeMismatchError, "cannot filter_map_options Integer; it is not an Option"
+  #
+  # @example the opt-out keeps what the block returned
+  #   Errgonomic.with_ambiguous_downstream_errors do
+  #     [1, 2].filter_map_options { |n| n.even? ? Some(n) : n }
+  #   end # => [1, 2]
+  #
+  # @example without a block
+  #   %w[a b c].filter_map_options.with_index { |s, i| i.odd? ? None() : Some(s * 2) } # => ['aa', 'cc']
+  def filter_map_options
+    return to_enum(:filter_map_options) unless block_given?
+
+    each_with_object([]) do |member, values|
+      option = yield(member)
+      next option.tap_some { |value| values << value } if option.is_a?(Errgonomic::Option::Any)
+      next values << option if Errgonomic.give_me_ambiguous_downstream_errors?
+
+      raise Errgonomic::TypeMismatchError, "cannot filter_map_options #{option.class}; it is not an Option"
+    end
   end
 
   # Collect an Enumerable of Results into a Result of an Array, stopping at

@@ -950,6 +950,22 @@ class BugTest < Minitest::Test
     assert_raises(Errgonomic::SerializeError) { [Ok(5)].to_json }
   end
 
+  # A payload built from a converted model's readers holds Options at every
+  # depth, and the refusal above stops it at to_json. Collapsing it once at
+  # the edge writes what the record's own serialization writes: the value,
+  # or null. A Result is not an absence, so it is left to refuse.
+  def test_a_payload_of_wrapped_readers_serializes_once_deeply_unwrapped
+    author = Author.create!(name: 'Cixin Liu')
+    book = author.books.create!(title: 'The Three-Body Problem', isbn: '9780765377067')
+    payload = { book: { isbn: book.isbn, published_at: book.published_at },
+                authors: [{ name: author.name, bio: author.bio }] }
+
+    assert_raises(Errgonomic::SerializeError) { payload.to_json }
+    assert_equal '{"book":{"isbn":"9780765377067","published_at":null},"authors":[{"name":"Cixin Liu","bio":null}]}',
+                 Errgonomic::Rails.deep_unwrap_option_values(payload).to_json
+    assert_raises(Errgonomic::SerializeError) { Errgonomic::Rails.deep_unwrap_option_values(result: Ok(1)).to_json }
+  end
+
   # A string is where a wrapper turns into data: a join builds an identity
   # column, an interpolation a hostname, a format a node role. Each reaches
   # the value through to_s, so each refuses.
